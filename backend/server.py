@@ -24,17 +24,20 @@ from pydantic import BaseModel, Field, field_validator
 from pymongo import ASCENDING, DESCENDING, IndexModel
 from starlette.middleware.cors import CORSMiddleware
 
-import history_engine as he
-import openai_voice
-import books
-import gazetteer
-import osm_heritage
-import osm_today
-import photo_storage
-import share_card
+# Before the app's own modules: several read their settings (which model, which provider) from the
+# environment when they are imported, and would otherwise never see what .env sets.
+load_dotenv(Path(__file__).parent / ".env")
+
+import history_engine as he  # noqa: E402
+import openai_voice  # noqa: E402
+import books  # noqa: E402
+import gazetteer  # noqa: E402
+import osm_heritage  # noqa: E402
+import osm_today  # noqa: E402
+import photo_storage  # noqa: E402
+import share_card  # noqa: E402
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / ".env")
 
 def _required(name: str) -> str:
     """Fail at startup with a readable message instead of a bare KeyError traceback."""
@@ -557,7 +560,7 @@ async def _build_history(key: str) -> dict:
         "has_records": any(e["text"] for e in body["eras"]),
         "built_at": datetime.now(timezone.utc),
     }
-    await db.histories.update_one({"key": key}, {"$set": history}, upsert=True)
+    await db.histories.replace_one({"key": key}, history, upsert=True)  # replace, so a rebuild also drops old edits
     return history
 
 
@@ -789,7 +792,8 @@ async def rebuild_history_now(key: str, admin=Depends(require_admin)):
     await get_place(key)
     task = _building.get(key)
     if not task:
-        await db.histories.delete_one({"key": key})
+        # The old text stays until the new one is written: a failed build (no credit, a busy model)
+        # must not leave the street blank.
         task = asyncio.create_task(_build_history(key))
         _building[key] = task
         task.add_done_callback(lambda _t, k=key: _building.pop(k, None))
