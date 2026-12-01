@@ -47,18 +47,42 @@ def text_provider() -> str:
     return "Google" if "googleapis.com" in host else host
 
 
-async def generate_text(api_key: str, system: str, prompt: str) -> str:
-    key = TEXT_API_KEY or api_key
+def text_models() -> list[str]:
+    """OPENAI_TEXT_MODEL may list several models, best first: "gemini-3.8-flash,gemini-flash-lite-latest"."""
+    return [m.strip() for m in TEXT_MODEL.split(",") if m.strip()] or ["gpt-6-sol"]
+
+
+def _is_busy(exc: Exception) -> bool:
+    """A model that is overloaded or out of quota just now: worth trying the next one, not worth failing on."""
+    msg = str(exc).lower()
+    status = getattr(exc, "status_code", None)
+    return status in (429, 500, 503) or any(w in msg for w in ("high demand", "unavailable", "overloaded", "resource_exhausted", "exceeded your current quota"))
+
+
+async def _generate_with(client: AsyncOpenAI, model: str, system: str, prompt: str) -> str:
     if TEXT_API_BASE:
-        client = AsyncOpenAI(api_key=key, base_url=TEXT_API_BASE)
         resp = await client.chat.completions.create(
-            model=TEXT_MODEL,
+            model=model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         )
         return (resp.choices[0].message.content or "") if resp.choices else ""
-    client = AsyncOpenAI(api_key=key)
-    resp = await client.responses.create(model=TEXT_MODEL, instructions=system, input=prompt)
+    resp = await client.responses.create(model=model, instructions=system, input=prompt)
     return resp.output_text
+
+
+async def generate_text(api_key: str, system: str, prompt: str) -> str:
+    key = TEXT_API_KEY or api_key
+    client = AsyncOpenAI(api_key=key, base_url=TEXT_API_BASE) if TEXT_API_BASE else AsyncOpenAI(api_key=key)
+    models = text_models()
+    for i, model in enumerate(models):
+        try:
+            return await _generate_with(client, model, system, prompt)
+        except Exception as exc:
+            if i + 1 < len(models) and _is_busy(exc):
+                logger.warning("%s is busy (%s); trying %s", model, str(exc)[:120], models[i + 1])
+                continue
+            raise
+    raise RuntimeError("no text model configured")
 
 
 def _chunks(text: str) -> list[str]:
