@@ -74,3 +74,43 @@ def test_a_provider_without_its_own_key_falls_back_to_the_openai_key(monkeypatch
     asyncio.run(ov.generate_text("sk-openai", "rules", "a street"))
     assert FakeClient.calls[0]["api_key"] == "sk-openai"
     assert ov.text_provider() == "example.test"
+
+
+class BusyThenFine(FakeClient):
+    """The first model is overloaded; the second answers."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+        async def chat(**kw):
+            FakeClient.calls.append({"api": "chat", **kw})
+            if kw["model"] == "big-flash":
+                raise RuntimeError("Error code: 503 - This model is currently experiencing high demand.")
+            done = types.SimpleNamespace(content="the lite one wrote this")
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=done)])
+        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=chat))
+
+
+def test_a_busy_model_falls_back_to_the_next_one(monkeypatch):
+    ov = _load(monkeypatch, TEXT_API_BASE="https://generativelanguage.googleapis.com/v1beta/openai/",
+               TEXT_API_KEY="k", OPENAI_TEXT_MODEL="big-flash, lite-flash")
+    monkeypatch.setattr(ov, "AsyncOpenAI", BusyThenFine)
+    assert ov.text_models() == ["big-flash", "lite-flash"]
+    assert asyncio.run(ov.generate_text("sk", "rules", "a street")) == "the lite one wrote this"
+    assert [c["model"] for c in FakeClient.calls if c.get("api") == "chat"] == ["big-flash", "lite-flash"]
+
+
+def test_a_real_error_is_not_hidden_by_the_fallback(monkeypatch):
+    ov = _load(monkeypatch, TEXT_API_BASE="https://x.test/", OPENAI_TEXT_MODEL="a,b")
+
+    class Broken(FakeClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+
+            async def chat(**kw):
+                raise RuntimeError("Error code: 401 - API key not valid")
+            self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=chat))
+
+    monkeypatch.setattr(ov, "AsyncOpenAI", Broken)
+    with pytest.raises(RuntimeError, match="401"):
+        asyncio.run(ov.generate_text("sk", "rules", "a street"))

@@ -406,6 +406,8 @@ def openai_error_detail(exc: Exception, fallback: str, provider: Optional[str] =
     """Turn the failures a user can actually fix into plain words; everything else stays generic."""
     who = provider or "OpenAI"
     msg = str(exc).lower()
+    if "high demand" in msg or "overloaded" in msg or "503" in msg or "unavailable" in msg:
+        return f"{who}'s model is busy right now. Try again in a few minutes."
     if "resource_exhausted" in msg or "rate limit" in msg or "429" in msg:
         return f"{who} is not taking any more requests just now - on a free plan that usually means the day's limit is used up. Try again later."
     if "credits" in msg or "quota" in msg or "billing" in msg:
@@ -413,7 +415,7 @@ def openai_error_detail(exc: Exception, fallback: str, provider: Optional[str] =
     if "incorrect api key" in msg or "invalid_api_key" in msg or "api key not valid" in msg or "401" in msg:
         return f"The {who} key is not valid. Update it and try again."
     if "model" in msg and ("not found" in msg or "does not exist" in msg or "unsupported" in msg):
-        return f"{who} does not have a model called {openai_voice.TEXT_MODEL}. Check OPENAI_TEXT_MODEL in backend/.env."
+        return f"{who} does not have one of the models in OPENAI_TEXT_MODEL ({openai_voice.TEXT_MODEL}). Check backend/.env."
     return fallback
 
 
